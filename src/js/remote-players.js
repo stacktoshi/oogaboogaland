@@ -805,6 +805,10 @@
           }
           if (posed) posed(entry.cave, entry.cave.root.position.y - entry.baseY, rec, dt);
           const seat = seatOf(rec.id);
+          if (entry.cave.wingedPet) {
+            if (entry.cave.owl && (seat || rec.rest)) entry.cave.owl.free = false;
+            entry.cave.wingedPet.pose(entry.cave, dt);
+          }
           if (seat) playCabinet(entry, seat, dt);
           else unplayCabinet(entry);
           if (entry.cave.traits.gasMask || entry.cave.maskBreath) {

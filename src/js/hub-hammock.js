@@ -362,6 +362,8 @@
     // A bed sleeper lies on their back. Turn their long axis along the hammock's +x.
     quat.fromEuler(restRotation, -Math.PI / 2, -Math.PI / 2, 0);
     const seats = p.seats.map((s, index) => ({ kind: "hammock", lying: true, keepEquipment: true, index, x: 0, y: 0, z: 0, ry: p.seatRy, floor: s.floor, walkAt: { x: s.walkAt.x, z: s.walkAt.z }, petAt: s.petAt, sitter: null, remote: 0, restX: 0, restY: 0, restZ: 0, wire: new Int16Array(6) }));
+    // The head-end bamboo bar, just inboard of its outer cord.
+    for (const seat of seats) seat.wingPerch = { node: bedNode, x: BED_LEN / 2, y: p.endY + .02 + SPREADER_R, z: BED_W / 2 - .09 };
     let amp = REST, angle = 0, phase = 0, lean = 0, leanIn = 0, leanInT = LEAN_RISE, count = 0, sinceHit = 0, sinceRound = 1e9, wasHeld = false, fallSide = 0;
     const occupied = () => { for (const seat of seats) if (seat.sitter || seat.remote) return true; return false; };
     // A seat's place for an angle of swing: the bed turns about the virtual swing axis (+x in its frame), so a point `drop`
