@@ -2800,14 +2800,21 @@
       math.quat.slerpTo(pet.q, pet.from, 1 - k);
     };
   };
-  const poseWingedPet = (cave, dt) => {
+  const poseWingedPet = (cave, dt, remoteRest = false) => {
     const pet = cave.wingedPet, node = pet.node, bed = cave.bedroll, mode = cave.bedTravel.mode;
     const seat = cave.camp.seat || cave.restEquipment?.seat;
     const rail = seat && !seat.exit && !seat.fall && seat.wingPerch;
     const mattress = (mode === "lie" || mode === "rest") && bed?.sleep && !bed.interior?.sleepSeat;
     const resting = rail || mattress;
+    // Combat and jet flight can occupy both hands. Never borrow an arm
+    // for the takeoff, and keep a grounded pack out of the decision.
+    const blocked = remoteRest || seat || cave.remoteSeated || cave.bedTravel.mode || cave.restLower;
+    if (blocked) pet.free = false;
+    const flying = !blocked && (cave.gait === GAIT.walk && (pet.free || cave.weapon.aiming)
+      || cave.jet && (cave.gait === GAIT.fly || cave.hop > 0));
+    const target = flying ? GAIT.fly : pet.free ? GAIT.stand : -1;
     if (!resting && !pet.amount) {
-      poseFlight(cave, dt);
+      poseFlight(cave, dt, target);
       return;
     }
     pet.rail = rail || null;
@@ -2820,8 +2827,7 @@
     }
     pet.amount = clamp(pet.amount + (resting ? dt : -dt) / .45, 0, 1);
     const p = node.position, r = node.rotation;
-    if (resting) pet.free = false;
-    poseFlight(cave, dt, Math.sin(Math.PI * pet.amount));
+    poseFlight(cave, dt, target, Math.sin(Math.PI * pet.amount));
     setVec(pet.start, p.x, p.y, p.z);
     math.quat.fromEuler(pet.from, r.x, r.y, r.z);
     node.beforeWorld = pet.amount ? pet.place : null;
@@ -2831,18 +2837,17 @@
     }
   };
   const perchArm = math.mat4.create(), perchTorso = math.mat4.create();
-  const poseFlight = (cave, dt, hop = 0) => {
+  const poseFlight = (cave, dt, target, hop = 0) => {
     const pet = cave.wingedPet, { node, home, turn, u, side, foot } = pet, parts = cave.parts;
     const arm = side > 0 ? parts.armL : parts.armR, fore = side > 0 ? parts.forearmL : parts.forearmR;
-    const target = pet.free ? cave.gait : -1;
     // Crossfade from the current weights even if the player reverses mid-hop.
     if (target !== pet.target) {
       pet.fromFlight = pet.flight; pet.fromPerch = pet.perch;
       pet.target = target; pet.progress = 0;
     }
-    pet.progress = Math.min(1, pet.progress + dt / (pet.free ? .46 : .34));
+    pet.progress = Math.min(1, pet.progress + dt / (target === -1 ? .34 : .46));
     const k = easeInOut(pet.progress);
-    const f = pet.flight = lerp(pet.fromFlight, target === GAIT.walk ? 1 : 0, k);
+    const f = pet.flight = lerp(pet.fromFlight, target === GAIT.fly ? 1 : 0, k);
     const p = pet.perch = lerp(pet.fromPerch, target === GAIT.stand ? 1 : 0, k);
     const lift = easeInOut(p * 1.55);
     if (lift && pet.free) {

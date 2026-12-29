@@ -19,8 +19,10 @@ Use a plain IIFE with `const BL = window.BL;` and one literal call to
 For a winged companion, name its shoulder node `parts.wingedPet`. Make it a
 child of the torso with its origin at its feet, facing +z, with Euler rotation.
 Its x position selects the shoulder and forearm. It flies alongside an
-empty-handed walker, lands on the raised forearm at rest, and returns to its
-shoulder when seated or carrying something. When the owner lies down, it
+empty-handed walker and lands on the raised forearm at rest. It also flies
+when walking in combat mode or airborne with a jetpack, even with a weapon
+drawn. Otherwise it rides the shoulder when seated or carrying something.
+When the owner lies down, it
 perches beside the pillow or on the hammock's head-end bar.
 
 For custom wings, set `parts.petWings` to the two visible children of the pet
