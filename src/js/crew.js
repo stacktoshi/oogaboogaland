@@ -2735,9 +2735,7 @@
     const rise = y * c + z * s, depth = z * c - y * s;
     math.quat.fromEuler(fingers.quaternion, 0, Math.atan2(-depth, x), Math.atan2(rise, Math.hypot(x, depth)));
   };
-  // Stacktoshi's baked screech owl is a torso ornament. Its folded feathers are
-  // part of the body mesh. Fan the flight feathers out from under them.
-  const owlWing = models.cached(() => {
+  const flightWing = models.cached(() => {
     const g = models.geometry(), { both } = BL.heroBody;
     for (let i = 0; i < 10; i++) {
       const t = i / 9, span = 4.2 - 2.6 * t * t, sweep = .8 - 3 * t;
@@ -2748,14 +2746,42 @@
     }
     return models.characterGeometry(g);
   });
+  // The original Stacktoshi bake predates the named torso part. Only its
+  // mount needs an adapter. It uses the same poses as every other winged pet.
+  const legacyShoulderPet = (cave, u) => {
+    if (cave.traits.name !== "stacktoshi" || !cave.modelled) return;
+    if (cave.wingedPet?.node.parent === cave.parts.torso) return cave.wingedPet.node;
+    for (const node of cave.parts.torso.children) {
+      const p = node.position;
+      if (node.geometry && Math.abs(p.x / u - 5.12) <= .01 && Math.abs(p.y / u - 8) <= .01 &&
+          Math.abs(p.z / u - .14) <= .01 && node.rotation.y === -.13) return node;
+    }
+  };
+  // A pet with folded wings in its mesh gets an extra pair for flight.
+  // A separate pair of hinged wings keeps its own shapes and folded angles.
   const fitWingedPet = cave => {
-    fitOwl(cave);
-    const node = cave.owl?.node || cave.parts.wingedPet;
+    const u = cave.traits.height / 16, parts = cave.parts;
+    const node = parts.wingedPet || legacyShoulderPet(cave, u);
     if (cave.wingedPet?.node === node) return;
     cave.wingedPet = null;
-    if (!node || node.parent !== cave.parts.torso || node.quaternion || node.beforeWorld) return;
+    if (!node || !cave.modelled || node.parent !== parts.torso || node.quaternion || node.beforeWorld) return;
+    const wings = parts.petWings;
+    if (wings && (!Array.isArray(wings) || wings.length !== 2 || wings[0] === wings[1] ||
+        wings[0].parent !== node || wings[1].parent !== node || wings[0].quaternion || wings[1].quaternion)) return;
+    const height = !wings && node.geometry?.verts.length ? BL.scene.boundsOf(node.geometry).max[1] : 0;
+    const wingUnit = height > 0 ? height / 4.2 : u;
+    const wing = side => {
+      const w = createNode({ geometry: flightWing(), visible: false, oogaBody: true,
+        position: { x: side * .64 * wingUnit, y: 2.22 * wingUnit, z: 0 } });
+      addChild(node, w);
+      return w;
+    };
+    const left = wings ? wings[0] : wing(1), right = wings ? wings[1] : wing(-1);
     node.wingedPet = true;
-    const pet = cave.wingedPet = { node, q: math.quat.create(), from: math.quat.create(), start: { ...node.position },
+    const pet = cave.wingedPet = { node, home: { ...node.position }, turn: { ...node.rotation }, side: node.position.x < 0 ? -1 : 1,
+      u, left, right, wingUnit, hinged: !!wings, foldedL: left.rotation.z, foldedR: right.rotation.z, foot: new Float64Array(3),
+      phase: 0, flight: 0, perch: 0, fromFlight: 0, fromPerch: 0, progress: 1, target: -1, free: false,
+      q: math.quat.create(), from: math.quat.create(), start: { ...node.position },
       at: new Float64Array(3), yaw: 0, amount: 0, rail: null, pose: poseWingedPet };
     // The hammock swings after the crew has stepped. Use the final transforms
     // on each draw, keeping ownership and visibility with the character.
@@ -2766,9 +2792,9 @@
         math.mat4.transformPoint(at, rail.node.local, rail.x, rail.y, rail.z);
         pet.yaw = rail.node.rotation.y - 1.9;
       }
-      math.mat4.multiply(owlArm, cave.root.local, cave.parts.torso.local);
-      math.mat4.invert(owlTorso, owlArm);
-      posePetFrame(pet, node, owlTorso, at[0], at[1] + 1.6 * (1 - k), at[2], 0, pet.yaw, 0);
+      math.mat4.multiply(perchArm, cave.root.local, cave.parts.torso.local);
+      math.mat4.invert(perchTorso, perchArm);
+      posePetFrame(pet, node, perchTorso, at[0], at[1] + 1.6 * (1 - k), at[2], 0, pet.yaw, 0);
       const p = node.position;
       setVec(p, lerp(start.x, p.x, k), lerp(start.y, p.y, k), lerp(start.z, p.z, k));
       math.quat.slerpTo(pet.q, pet.from, 1 - k);
@@ -2781,7 +2807,7 @@
     const mattress = (mode === "lie" || mode === "rest") && bed?.sleep && !bed.interior?.sleepSeat;
     const resting = rail || mattress;
     if (!resting && !pet.amount) {
-      if (cave.owl) poseOwl(cave, dt);
+      poseFlight(cave, dt);
       return;
     }
     pet.rail = rail || null;
@@ -2794,11 +2820,9 @@
     }
     pet.amount = clamp(pet.amount + (resting ? dt : -dt) / .45, 0, 1);
     const p = node.position, r = node.rotation;
-    if (cave.owl) {
-      if (resting) cave.owl.free = false;
-      poseOwl(cave, dt, Math.sin(Math.PI * pet.amount));
-      setVec(pet.start, p.x, p.y, p.z);
-    }
+    if (resting) pet.free = false;
+    poseFlight(cave, dt, Math.sin(Math.PI * pet.amount));
+    setVec(pet.start, p.x, p.y, p.z);
     math.quat.fromEuler(pet.from, r.x, r.y, r.z);
     node.beforeWorld = pet.amount ? pet.place : null;
     if (!pet.amount) {
@@ -2806,80 +2830,65 @@
       setVec(p, pet.start.x, pet.start.y, pet.start.z);
     }
   };
-  const fitOwl = cave => {
-    if (cave.traits.name !== "stacktoshi") return;
-    if (cave.owl && cave.owl.node.parent === cave.parts.torso) return;
-    cave.owl = null;
-    if (!cave.modelled) return;
-    const u = cave.traits.height / 16;
-    // No named part in the published build. Match the authored shoulder mount,
-    // never a child index (the hosted fallback has no owl).
-    for (const node of cave.parts.torso.children) {
-      const p = node.position;
-      if (!node.geometry || Math.abs(p.x / u - 5.12) > .01 || Math.abs(p.y / u - 8) > .01 ||
-          Math.abs(p.z / u - .14) > .01 || node.rotation.y !== -.13) continue;
-      const wing = side => {
-        const w = createNode({ geometry: owlWing(), visible: false, oogaBody: true,
-          position: { x: side * .64 * u, y: 2.22 * u, z: 0 } });
-        addChild(node, w);
-        return w;
-      };
-      cave.owl = { node, home: { ...p }, foot: new Float64Array(3), u, left: wing(1), right: wing(-1),
-        phase: 0, flight: 0, perch: 0, fromFlight: 0, fromPerch: 0, progress: 1, target: -1, free: false };
-      break;
-    }
-  };
-  const owlArm = math.mat4.create(), owlTorso = math.mat4.create();
-  const poseOwl = (cave, dt, hop = 0) => {
-    const o = cave.owl, { node, home, u } = o, { armL, forearmL, torso } = cave.parts;
-    const target = o.free ? cave.gait : -1;
+  const perchArm = math.mat4.create(), perchTorso = math.mat4.create();
+  const poseFlight = (cave, dt, hop = 0) => {
+    const pet = cave.wingedPet, { node, home, turn, u, side, foot } = pet, parts = cave.parts;
+    const arm = side > 0 ? parts.armL : parts.armR, fore = side > 0 ? parts.forearmL : parts.forearmR;
+    const target = pet.free ? cave.gait : -1;
     // Crossfade from the current weights even if the player reverses mid-hop.
-    if (target !== o.target) {
-      o.fromFlight = o.flight; o.fromPerch = o.perch;
-      o.target = target; o.progress = 0;
+    if (target !== pet.target) {
+      pet.fromFlight = pet.flight; pet.fromPerch = pet.perch;
+      pet.target = target; pet.progress = 0;
     }
-    o.progress = Math.min(1, o.progress + dt / (o.free ? .46 : .34));
-    const k = easeInOut(o.progress), owlFoot = o.foot;
-    const f = o.flight = lerp(o.fromFlight, target === GAIT.walk ? 1 : 0, k);
-    const p = o.perch = lerp(o.fromPerch, target === GAIT.stand ? 1 : 0, k);
+    pet.progress = Math.min(1, pet.progress + dt / (pet.free ? .46 : .34));
+    const k = easeInOut(pet.progress);
+    const f = pet.flight = lerp(pet.fromFlight, target === GAIT.walk ? 1 : 0, k);
+    const p = pet.perch = lerp(pet.fromPerch, target === GAIT.stand ? 1 : 0, k);
     const lift = easeInOut(p * 1.55);
-    if (lift && o.free) {
-      armL.rotation.x = lerp(armL.rotation.x, -.56, lift);
-      armL.rotation.z = lerp(armL.rotation.z, .32, lift);
-      forearmL.rotation.x = lerp(forearmL.rotation.x, -1.08, lift);
-      if (cave.root.drawPose) cave.root.drawPose.left = false;
+    if (lift && pet.free) {
+      arm.rotation.x = lerp(arm.rotation.x, -.56, lift);
+      arm.rotation.z = lerp(arm.rotation.z, side * .32, lift);
+      fore.rotation.x = lerp(fore.rotation.x, -1.08, lift);
+      if (cave.root.drawPose) cave.root.drawPose[side > 0 ? "left" : "right"] = false;
       // Map the sleeve into the breathing torso's frame. Keep the last
       // launch point when another action takes the arm.
-      BL.scene.updateLocal(armL); BL.scene.updateLocal(forearmL); BL.scene.updateLocal(torso);
-      math.mat4.multiply(owlArm, armL.local, forearmL.local);
-      math.mat4.invert(owlTorso, torso.local);
-      math.mat4.transformPoint(owlFoot, owlArm, 0, -.69 * cave.elbow.length, 1.25 * u);
-      math.mat4.transformPoint(owlFoot, owlTorso, owlFoot[0], owlFoot[1], owlFoot[2]);
+      BL.scene.updateLocal(arm); BL.scene.updateLocal(fore); BL.scene.updateLocal(parts.torso);
+      math.mat4.multiply(perchArm, arm.local, fore.local);
+      math.mat4.invert(perchTorso, parts.torso.local);
+      math.mat4.transformPoint(foot, perchArm, 0, -.69 * cave.elbow.length, 1.25 * u);
+      math.mat4.transformPoint(foot, perchTorso, foot[0], foot[1], foot[2]);
     }
-    o.phase = (o.phase + dt * 23) % (25 * TAU);
-    const beat = Math.sin(o.phase), arc = 4 * p * (1 - p), spread = Math.max(hop, Math.min(1, f + arc * .7));
-    const sway = Math.sin(o.phase * .12);
-    setVec(node.position, home.x + p * (owlFoot[0] - home.x) + u * (arc + f * (8 + .65 * sway)),
-      home.y + p * (owlFoot[1] - home.y) + u * (arc * 4 + f * (1.6 + .7 * sway - .32 * beat)),
-      home.z + p * (owlFoot[2] - home.z) + u * f * (1.5 + .9 * Math.cos(o.phase * .12)));
-    setVec(node.rotation, .42 * f, -.13 - .23 * p, -.1 * f * sway);
-    o.left.visible = o.right.visible = spread > .01;
-    if (!o.left.visible) return;
-    const angle = lerp(-1.3, .12 + .91 * beat, spread);
-    o.left.rotation.z = angle; o.right.rotation.z = -angle;
-    setVec(o.left.scale, u * spread, u, u * spread);
-    setVec(o.right.scale, -u * spread, u, u * spread);
+    pet.phase = (pet.phase + dt * 23) % (25 * TAU);
+    const beat = Math.sin(pet.phase), arc = 4 * p * (1 - p), spread = Math.max(hop, Math.min(1, f + arc * .7));
+    const sway = Math.sin(pet.phase * .12);
+    setVec(node.position, home.x + p * (foot[0] - home.x) + side * u * (arc + f * (8 + .65 * sway)),
+      home.y + p * (foot[1] - home.y) + u * (arc * 4 + f * (1.6 + .7 * sway - .32 * beat)),
+      home.z + p * (foot[2] - home.z) + u * f * (1.5 + .9 * Math.cos(pet.phase * .12)));
+    setVec(node.rotation, turn.x + .42 * f, turn.y - side * .23 * p, turn.z - .1 * f * sway);
+    const stroke = .12 + .91 * beat;
+    if (pet.hinged) {
+      pet.left.rotation.z = lerp(pet.foldedL, stroke, spread);
+      pet.right.rotation.z = lerp(pet.foldedR, -stroke, spread);
+      return;
+    }
+    pet.left.visible = pet.right.visible = spread > .01;
+    if (!pet.left.visible) return;
+    const angle = lerp(-1.3, stroke, spread);
+    pet.left.rotation.z = angle; pet.right.rotation.z = -angle;
+    const span = pet.wingUnit * spread;
+    setVec(pet.left.scale, span, pet.wingUnit, span);
+    setVec(pet.right.scale, -span, pet.wingUnit, span);
   };
   // The published totem is an empty mesh even when the inventory says
   // "owned". A wardrobe weapon or a prop attached by a scene does count.
-  const owlProp = (joint, limb) => {
+  const handPropVisible = (joint, limb) => {
     for (let i = 0; i < joint.children.length; i++) {
       const child = joint.children[i];
       if (child !== limb && child.visible && (child.geometry?.verts.length || child.children.length)) return true;
     }
     return false;
   };
-  const owlHandBusy = (arm, forearm, fingers) => owlProp(arm, forearm) || owlProp(forearm, fingers) || owlProp(fingers);
+  const handBusy = (arm, forearm, fingers) => handPropVisible(arm, forearm) || handPropVisible(forearm, fingers) || handPropVisible(fingers);
   const poseHands = (cave, leftSupportsGun = false, elapsed) => {
     const parts = cave.parts, drawn = cave.weapon.carry === "hands";
     const rightHeld = parts.club.visible && parts.club.parent === parts.armR || drawn || (cave.weapon.reloadSpare && cave.weapon.spareAmmo.length > 0);
@@ -2889,19 +2898,19 @@
     // A modelled body with a relaxed bend of its own lets an empty hand hang by it, down at its side, wherever
     // nothing else has placed that arm.
     const relaxed = cave.modelled && cave.elbow.relaxed !== undefined;
-    if ((relaxed || cave.traits.baked || cave.owl) && !cave.weapon.reloading && !cave.weapon.reloadHandoff && !cave.weapon.swapTime) {
+    if ((relaxed || cave.traits.baked || cave.wingedPet) && !cave.weapon.reloading && !cave.weapon.reloadHandoff && !cave.weapon.swapTime) {
       const rest = -cave.elbow.rest, w = cave.weapon;
       const freeR = !rightHeld && !parts.armR.quaternion && parts.forearmR.rotation.x === rest;
       const freeL = !leftHeld && !parts.armL.quaternion && parts.forearmL.rotation.x === rest;
-      const ordinary = elapsed !== undefined && (cave.traits.baked || cave.owl) && (cave.gait === GAIT.walk || cave.gait === GAIT.stand)
+      const ordinary = elapsed !== undefined && (cave.traits.baked || cave.wingedPet) && (cave.gait === GAIT.walk || cave.gait === GAIT.stand)
         && !cave.camp.seat && !cave.bedTravel.mode && !cave.restLower && !(cave.cheer > 0) && !cave.build
         && !(cave.catchT > 0 || cave.yawn > 0 || cave.hop > 0) && !cave.camp.burning && !cave.camp.rolling
         && !cave.shownLean && !w.aiming && !w.meleeTime && !w.meleeReadyTime && !w.bashTime && !leftSupportsGun
         && !cave.remoteSeated && !w.burstRemaining && !(w.recoil > 0) && cave.work.phase !== "shoot"
         && cave.state !== "sleeping" && !cave.skate && !cave.pet?.mount && !cave.pet?.remoteRide && !cave.pushT && !cave.camp.panic.active
         && !parts.snack.visible && !w.meleeHeld;
-      if (cave.owl) cave.owl.free = ordinary && !drawn && !w.reloadSpare && freeL && !cave.pullingChair
-        && !owlHandBusy(parts.armR, parts.forearmR, parts.fingersR) && !owlHandBusy(parts.armL, parts.forearmL, parts.fingersL);
+      if (cave.wingedPet) cave.wingedPet.free = ordinary && !drawn && !w.reloadSpare && !leftHeld && !parts.armL.quaternion && !parts.armR.quaternion && !cave.pullingChair
+        && !handBusy(parts.armR, parts.forearmR, parts.fingersR) && !handBusy(parts.armL, parts.forearmL, parts.fingersL);
       const motion = ordinary && cave.traits.baked && BL.characterLive?.movements?.(cave.traits.baked);
       if (motion) {
         const pose = cave.personalPose || (cave.personalPose = makeDrawPose(cave));
@@ -3032,7 +3041,7 @@
   };
   const reloadHandoffBlend = (w) => ease.inOutQuad(1 - Math.abs(1 - 2 * Math.min(RELOAD_HANDOFF_TIME, w.reloadHandoffTime) / RELOAD_HANDOFF_TIME));
   const poseEquipment = (cave, controlled, elapsed, hooks = null, sightCamera = null, sightMix = 0) => {
-    if (cave.owl) cave.owl.free = false;
+    if (cave.wingedPet) cave.wingedPet.free = false;
     if (cave.root.drawPose) cave.root.drawPose = null;
     poseHeld(cave, controlled, elapsed, hooks, sightCamera, sightMix);
     cave.camp.seat?.poseArms?.(cave);

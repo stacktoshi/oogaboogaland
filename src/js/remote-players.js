@@ -806,7 +806,7 @@
           if (posed) posed(entry.cave, entry.cave.root.position.y - entry.baseY, rec, dt);
           const seat = seatOf(rec.id);
           if (entry.cave.wingedPet) {
-            if (entry.cave.owl && (seat || rec.rest)) entry.cave.owl.free = false;
+            if (seat || rec.rest) entry.cave.wingedPet.free = false;
             entry.cave.wingedPet.pose(entry.cave, dt);
           }
           if (seat) playCabinet(entry, seat, dt);
